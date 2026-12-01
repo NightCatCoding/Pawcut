@@ -14,7 +14,7 @@ set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
 if not exist "%CSC%" goto no_dotnet
 
-"%CSC%" /nologo /target:winexe /optimize+ /codepage:65001 /out:Pawcut.exe /win32icon:src\icon.ico /resource:src\cat.png,cat.png /resource:src\paws.png,paws.png /reference:System.Windows.Forms.dll /reference:System.Drawing.dll src\Pawcut.cs > "%TEMP%\Pawcut-build.log" 2>&1
+"%CSC%" /nologo /target:winexe /optimize+ /codepage:65001 /out:Pawcut.exe /win32icon:src\icon.ico /resource:src\cat.png,cat.png /resource:src\paws.png,paws.png /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll src\Pawcut.cs > "%TEMP%\Pawcut-build.log" 2>&1
 if errorlevel 1 goto build_failed
 
 start "" "Pawcut.exe"

@@ -10,16 +10,19 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
+using System.Media;
+using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("喵捷鍵 Pawcut")]
 [assembly: AssemblyProduct("Pawcut")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 static class Program
 {
@@ -237,8 +240,7 @@ class CatWindow : LayeredWindow
             if (!entry.IsSeparator && bubbles.Count < BubbleSlots)
             {
                 string action = entry.Action;
-                string shortcut = Hotkey.Parse(action) != null ? action : "";
-                bubbles.Add(new Bubble(entry.Name, shortcut, false, delegate { Run(action); }));
+                bubbles.Add(new Bubble(entry.Name, Hint(action), false, delegate { Run(action); }));
             }
             else if (!entry.IsSeparator || (more.Count > 0 && !more[more.Count - 1].IsSeparator))
             {
@@ -298,13 +300,42 @@ class CatWindow : LayeredWindow
     {
         string action = entry.Action;
         ToolStripMenuItem item = new ToolStripMenuItem(entry.Name.Replace("&", "&&"));
-        if (Hotkey.Parse(action) != null) item.ShortcutKeyDisplayString = action;
+        item.ShortcutKeyDisplayString = Hint(action);
         item.Click += delegate { Run(action); };
         return item;
     }
 
+    static string Hint(string action)
+    {
+        string options;
+        if (Speech.Match(action, out options)) return Speech.Running ? "點我停止朗讀" : "選取後點我";
+        if (Hotkey.Parse(action) != null) return action;
+        ApiCall call = ApiCall.Parse(action);
+        return (call != null ? call.NeedsText : Placeholder.In(action)) ? "選取後點我" : "";
+    }
+
     void Run(string action)
     {
+        string options;
+        if (Speech.Match(action, out options))
+        {
+            if (Speech.Running) Speech.Stop();
+            else WithSelection(delegate(string text) { Speech.Speak(options, text); });
+            return;
+        }
+        ApiCall call = ApiCall.Parse(action);
+        if (call != null)
+        {
+            if (call.NeedsText) WithSelection(call.Send);
+            else call.Send(null);
+            return;
+        }
+        if (Placeholder.In(action))
+        {
+            WithSelection(delegate(string text) { Launcher.Open(Placeholder.Fill(action, Uri.EscapeDataString(text))); });
+            return;
+        }
+
         List<Keys> keys = Hotkey.Parse(action);
         if (keys == null)
         {
@@ -315,6 +346,20 @@ class CatWindow : LayeredWindow
         {
             FocusBack();
             Later(80, delegate { Hotkey.Send(keys); });
+        });
+    }
+
+    void WithSelection(Action<string> use)
+    {
+        Later(120, delegate
+        {
+            FocusBack();
+            Later(80, delegate
+            {
+                string text = Selection.Copy();
+                if (text == null) Ui.Error("沒有抓到選取的文字。\n\n請先在其他程式裡選取一段文字，再點這個功能。");
+                else use(text);
+            });
         });
     }
 
@@ -985,6 +1030,15 @@ static class MenuFile
         @"#              ""C:\Program Files\Google\Chrome\Application\chrome.exe""",
         "#        （路徑裡有空格時，請用英文雙引號 \" 把整個路徑包起來）",
         "#",
+        "#   4. 處理「選取的文字」：先在任何程式裡選取一段文字，再點這個項目",
+        "#        朗讀                          用 AivisSpeech 朗讀（請先打開 AivisSpeech）",
+        "#        朗讀 Anneli                   指定聲音：寫 AivisSpeech 裡看到的名字",
+        "#        朗讀 http://127.0.0.1:50021   改用 VOICEVOX 等相容的朗讀引擎",
+        "#        https://www.google.com/search?q={選取}   網址裡的 {選取} 會換成選取的文字",
+        "#        POST http://127.0.0.1:8000/api {\"text\": \"{選取}\"}   把文字送到本機 API",
+        "#        GET http://127.0.0.1:8000/api?q={選取}",
+        "#      朗讀時再點一次「朗讀」就會停止。",
+        "#",
         "#  其他：",
         "#   - 單獨一行寫 ---  會變成「更多…」清單裡的分隔線",
         "#   - 開頭是 #  的行只是說明，不會出現在選單上",
@@ -1009,6 +1063,9 @@ static class MenuFile
         "小算盤                  = calc",
         "記事本                  = notepad",
         "Google 搜尋             = https://www.google.com",
+        "---",
+        "搜尋選取的文字          = https://www.google.com/search?q={選取}",
+        "翻譯選取的文字          = https://translate.google.com/?sl=auto&tl=zh-TW&text={選取}",
     };
 
     public static List<MenuEntry> Load()
@@ -1121,6 +1178,303 @@ static class Hotkey
                         || vk == 0x6F || vk == 0x90 || vk == 0xA3 || vk == 0xA5;
         uint flags = (extended ? 1u : 0u) | (release ? 2u : 0u);
         Native.keybd_event(vk, (byte)Native.MapVirtualKey(vk, 0), flags, UIntPtr.Zero);
+    }
+}
+
+static class Placeholder
+{
+    static readonly string[] Names = { "{選取}", "{text}" };
+
+    public static bool In(string s)
+    {
+        foreach (string name in Names)
+            if (s.Contains(name)) return true;
+        return false;
+    }
+
+    public static string Fill(string s, string value)
+    {
+        foreach (string name in Names) s = s.Replace(name, value);
+        return s;
+    }
+}
+
+static class Verb
+{
+    public static bool Is(string action, string keyword, out string rest)
+    {
+        rest = "";
+        if (action.Equals(keyword, StringComparison.OrdinalIgnoreCase)) return true;
+        if (!action.StartsWith(keyword + " ", StringComparison.OrdinalIgnoreCase)) return false;
+        rest = action.Substring(keyword.Length + 1).Trim();
+        return true;
+    }
+}
+
+static class Selection
+{
+    public static string Copy()
+    {
+        DataObject saved = Backup();
+        uint before = Native.GetClipboardSequenceNumber();
+        Hotkey.Send(new List<Keys> { Keys.ControlKey, Keys.C });
+        for (int i = 0; i < 30 && Native.GetClipboardSequenceNumber() == before; i++) Thread.Sleep(20);
+        string text = Native.GetClipboardSequenceNumber() == before ? null : ReadText();
+        Restore(saved);
+        return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+    }
+
+    static string ReadText()
+    {
+        for (int attempt = 0; attempt < 10; attempt++)
+        {
+            try
+            {
+                return Clipboard.ContainsText() ? Clipboard.GetText() : null;
+            }
+            catch (ExternalException)
+            {
+                Thread.Sleep(30);
+            }
+        }
+        return null;
+    }
+
+    static DataObject Backup()
+    {
+        DataObject copy = new DataObject();
+        try
+        {
+            IDataObject current = Clipboard.GetDataObject();
+            if (current == null) return copy;
+            foreach (string format in current.GetFormats(false))
+            {
+                try
+                {
+                    object data = current.GetData(format, false);
+                    if (data != null) copy.SetData(format, false, data);
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+        catch (ExternalException)
+        {
+        }
+        return copy;
+    }
+
+    static void Restore(DataObject saved)
+    {
+        try
+        {
+            if (saved.GetFormats(false).Length > 0) Clipboard.SetDataObject(saved, true, 10, 30);
+            else Clipboard.Clear();
+        }
+        catch (ExternalException)
+        {
+        }
+    }
+}
+
+static class Speech
+{
+    const string DefaultEngine = "http://127.0.0.1:10101";
+    static int generation;
+    static volatile bool running;
+    static volatile SoundPlayer player;
+
+    public static bool Running
+    {
+        get { return running; }
+    }
+
+    public static bool Match(string action, out string options)
+    {
+        return Verb.Is(action, "朗讀", out options) || Verb.Is(action, "speak", out options);
+    }
+
+    public static void Stop()
+    {
+        Interlocked.Increment(ref generation);
+        running = false;
+        SoundPlayer current = player;
+        if (current != null) current.Stop();
+    }
+
+    public static void Speak(string options, string text)
+    {
+        string engine = DefaultEngine;
+        string voice = "";
+        foreach (string part in options.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part.StartsWith("http", StringComparison.OrdinalIgnoreCase)) engine = part.TrimEnd('/');
+            else voice = (voice + " " + part).Trim();
+        }
+
+        int ticket = Interlocked.Increment(ref generation);
+        running = true;
+        Http.InBackground(delegate
+        {
+            try
+            {
+                using (WebClient web = Http.Client(engine))
+                {
+                    string speaker = SpeakerId(web, engine, voice);
+                    foreach (string sentence in Sentences(text))
+                    {
+                        if (!Current(ticket)) return;
+                        string query = web.UploadString(engine + "/audio_query?speaker=" + speaker + "&text=" + Uri.EscapeDataString(sentence), "");
+                        web.Headers[HttpRequestHeader.ContentType] = "application/json";
+                        byte[] wav = web.UploadData(engine + "/synthesis?speaker=" + speaker, Encoding.UTF8.GetBytes(query));
+                        if (!Current(ticket)) return;
+                        using (SoundPlayer sound = new SoundPlayer(new MemoryStream(wav)))
+                        {
+                            player = sound;
+                            sound.PlaySync();
+                            player = null;
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                if (Current(ticket)) running = false;
+            }
+        }, "沒辦法朗讀。\n朗讀引擎：" + engine + "\n（預設是 AivisSpeech，請先把 AivisSpeech 打開）");
+    }
+
+    static bool Current(int ticket)
+    {
+        return Thread.VolatileRead(ref generation) == ticket;
+    }
+
+    static string SpeakerId(WebClient web, string engine, string voice)
+    {
+        int id;
+        if (int.TryParse(voice, out id)) return voice;
+        JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+        foreach (Dictionary<string, object> speaker in (object[])json.DeserializeObject(web.DownloadString(engine + "/speakers")))
+        {
+            foreach (Dictionary<string, object> style in (object[])speaker["styles"])
+            {
+                string label = speaker["name"] + "/" + style["name"];
+                if (voice.Length == 0 || label.IndexOf(voice, StringComparison.OrdinalIgnoreCase) >= 0) return Convert.ToString(style["id"]);
+            }
+        }
+        throw new InvalidOperationException(voice.Length == 0 ? "朗讀引擎裡沒有任何聲音。" : "朗讀引擎裡找不到聲音「" + voice + "」。");
+    }
+
+    static IEnumerable<string> Sentences(string text)
+    {
+        StringBuilder chunk = new StringBuilder();
+        foreach (char c in text)
+        {
+            chunk.Append(c);
+            bool end = "。！？!?\n".IndexOf(c) >= 0;
+            if ((end && chunk.Length >= 20) || chunk.Length >= 200)
+            {
+                string sentence = chunk.ToString().Trim();
+                if (sentence.Length > 0) yield return sentence;
+                chunk.Clear();
+            }
+        }
+        string last = chunk.ToString().Trim();
+        if (last.Length > 0) yield return last;
+    }
+}
+
+class ApiCall
+{
+    readonly string method;
+    readonly string url;
+    readonly string body;
+
+    ApiCall(string method, string url, string body)
+    {
+        this.method = method;
+        this.url = url;
+        this.body = body;
+    }
+
+    public static ApiCall Parse(string action)
+    {
+        string rest;
+        string method = Verb.Is(action, "POST", out rest) ? "POST" : (Verb.Is(action, "GET", out rest) ? "GET" : null);
+        if (method == null || rest.Length == 0) return null;
+        int space = rest.IndexOf(' ');
+        string url = space > 0 ? rest.Substring(0, space) : rest;
+        string body = space > 0 ? rest.Substring(space + 1).Trim() : (method == "POST" ? "{選取}" : "");
+        return new ApiCall(method, url, body);
+    }
+
+    public bool NeedsText
+    {
+        get { return Placeholder.In(url) || Placeholder.In(body); }
+    }
+
+    public void Send(string text)
+    {
+        string shape = Placeholder.Fill(body, "").Trim();
+        bool json = shape.StartsWith("{") || shape.StartsWith("[");
+        string target = text == null ? url : Placeholder.Fill(url, Uri.EscapeDataString(text));
+        string content = text == null ? body : Placeholder.Fill(body, json ? Http.JsonText(text) : text);
+        Http.InBackground(delegate
+        {
+            using (WebClient web = Http.Client(target))
+            {
+                if (method == "GET")
+                {
+                    web.DownloadData(target);
+                    return;
+                }
+                web.Headers[HttpRequestHeader.ContentType] = json ? "application/json; charset=utf-8" : "text/plain; charset=utf-8";
+                web.UploadData(target, "POST", Encoding.UTF8.GetBytes(content));
+            }
+        }, "沒辦法送出到 " + target);
+    }
+}
+
+static class Http
+{
+    public static WebClient Client(string url)
+    {
+        WebClient web = new WebClient { Encoding = Encoding.UTF8 };
+        Uri uri;
+        if (Uri.TryCreate(url, UriKind.Absolute, out uri) && uri.IsLoopback) web.Proxy = null;
+        return web;
+    }
+
+    public static void InBackground(Action work, string failure)
+    {
+        SynchronizationContext ui = SynchronizationContext.Current ?? new SynchronizationContext();
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            try
+            {
+                work();
+            }
+            catch (Exception ex)
+            {
+                ui.Post(delegate { Ui.Error(failure + "\n\n" + Describe(ex)); }, null);
+            }
+        });
+    }
+
+    public static string JsonText(string text)
+    {
+        string quoted = new JavaScriptSerializer().Serialize(text);
+        return quoted.Substring(1, quoted.Length - 2);
+    }
+
+    static string Describe(Exception ex)
+    {
+        WebException web = ex as WebException;
+        if (web == null) return ex.Message;
+        HttpWebResponse response = web.Response as HttpWebResponse;
+        if (response != null) return "對方回應錯誤：" + (int)response.StatusCode + " " + response.StatusDescription;
+        return "連不上，請確認它已經開啟。（" + web.Status + "）";
     }
 }
 
@@ -1247,6 +1601,7 @@ static class Native
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extraInfo);
     [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint mapType);
     [DllImport("user32.dll")] static extern bool SystemParametersInfo(int action, int param, out bool value, int winIni);
