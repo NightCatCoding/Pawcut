@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("喵捷鍵 Pawcut")]
 [assembly: AssemblyProduct("Pawcut")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 
 static class Program
 {
@@ -87,6 +87,9 @@ class CatWindow : LayeredWindow
     readonly ArcMenu arc;
     ContextMenuStrip listMenu;
     IntPtr lastOtherWindow;
+    Recorder recorder;
+    RegionFrame regionFrame;
+    bool capturing;
     int sizePercent;
     int clockStyle;
     int lastSecond = -1;
@@ -116,7 +119,12 @@ class CatWindow : LayeredWindow
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
-        if (e.Button != MouseButtons.Left) return;
+        if (recorder != null)
+        {
+            recorder.Stop();
+            return;
+        }
+        if (capturing || e.Button != MouseButtons.Left) return;
         Point before = Location;
         Native.ReleaseCapture();
         Native.SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero);
@@ -132,7 +140,7 @@ class CatWindow : LayeredWindow
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
-        if (e.Button == MouseButtons.Right) ShowMenu();
+        if (e.Button == MouseButtons.Right && !capturing) ShowMenu();
     }
 
     float Zoom
@@ -181,6 +189,8 @@ class CatWindow : LayeredWindow
         uint processId;
         Native.GetWindowThreadProcessId(foreground, out processId);
         if (foreground != IntPtr.Zero && processId != myProcessId) lastOtherWindow = foreground;
+
+        if (recorder != null) clock.Banner = new[] { "● " + recorder.Elapsed.ToString(@"mm\:ss"), "點我停止" };
 
         Point mouse = Cursor.Position;
         float zoom = Zoom;
@@ -308,6 +318,9 @@ class CatWindow : LayeredWindow
     static string Hint(string action)
     {
         string options;
+        bool gif;
+        if (Captures.IsScrollShot(action)) return "框選後自動捲動";
+        if (Captures.IsRecording(action, out gif)) return "框選後開始錄";
         if (Speech.Match(action, out options)) return Speech.Running ? "點我停止朗讀" : "選取後點我";
         if (Hotkey.Parse(action) != null) return action;
         ApiCall call = ApiCall.Parse(action);
@@ -317,6 +330,17 @@ class CatWindow : LayeredWindow
     void Run(string action)
     {
         string options;
+        bool gif;
+        if (Captures.IsScrollShot(action))
+        {
+            if (Idle()) Later(150, StartScrollShot);
+            return;
+        }
+        if (Captures.IsRecording(action, out gif))
+        {
+            if (Idle()) Later(150, delegate { StartRecording(gif); });
+            return;
+        }
         if (Speech.Match(action, out options))
         {
             if (Speech.Running) Speech.Stop();
@@ -346,6 +370,60 @@ class CatWindow : LayeredWindow
         {
             FocusBack();
             Later(80, delegate { Hotkey.Send(keys); });
+        });
+    }
+
+    bool Idle()
+    {
+        if (!capturing) return true;
+        Ui.Error("正在錄影或長截圖，請先等它結束。");
+        return false;
+    }
+
+    void Capturing(bool on)
+    {
+        capturing = on;
+        ScreenGrab.Exclude(Handle, on);
+        if (!on) clock.Banner = null;
+        Render();
+    }
+
+    void StartScrollShot()
+    {
+        RegionPicker.Pick("拖曳框選要往下捲的內容（例如網頁內文），放開後會自動捲動　｜　Esc 取消", delegate(Rectangle region)
+        {
+            clock.Banner = new[] { "長截圖中", "按 Esc 停止" };
+            Capturing(true);
+            Bitmap shot = null;
+            string note = null;
+            Background.Run(delegate { shot = ScrollShot.Capture(region, out note); }, "長截圖失敗。", delegate
+            {
+                Capturing(false);
+                if (shot != null) Captures.SaveImage(shot, note);
+            });
+        });
+    }
+
+    void StartRecording(bool gif)
+    {
+        string what = gif ? "錄成 GIF" : "錄影";
+        RegionPicker.Pick("拖曳框選要" + what + "的範圍　｜　點一下＝整個螢幕　｜　Esc 取消", delegate(Rectangle region)
+        {
+            if (!gif) region = new Rectangle(region.X, region.Y, Math.Max(2, region.Width & ~1), Math.Max(2, region.Height & ~1));
+            string path = Captures.NewFile("錄影", gif ? ".gif" : ".mp4");
+            Recorder current = new Recorder(region, gif, path);
+            recorder = current;
+            regionFrame = new RegionFrame(region);
+            regionFrame.Show();
+            Capturing(true);
+            Background.Run(current.Run, what + "失敗。", delegate
+            {
+                recorder = null;
+                regionFrame.Close();
+                Capturing(false);
+                if (current.Saved) Captures.Reveal(path);
+                else Captures.Discard(path);
+            });
         });
     }
 
@@ -802,8 +880,10 @@ class Clock
     public readonly PointF Center;
     public readonly float Radius;
     public ClockStyle Style = ClockStyle.All[0];
+    public string[] Banner;
     readonly Font timeFont;
     readonly Font dateFont;
+    readonly Font bannerFont;
 
     public Clock(float centerX, float centerY, float radius)
     {
@@ -811,6 +891,7 @@ class Clock
         Radius = radius;
         timeFont = new Font(Fonts.Digits, radius * 0.44f, FontStyle.Bold, GraphicsUnit.Pixel);
         dateFont = new Font(Fonts.Ui, radius * 0.17f, FontStyle.Bold, GraphicsUnit.Pixel);
+        bannerFont = new Font(Fonts.Ui, radius * 0.30f, FontStyle.Bold, GraphicsUnit.Pixel);
     }
 
     public void Draw(Graphics g, DateTime now)
@@ -820,7 +901,8 @@ class Clock
             g.FillEllipse(RimBrush, Circle(Radius));
             g.FillEllipse(face, Circle(Radius - Rim));
         }
-        if (Style.Digital) DrawDigits(g, now);
+        if (Banner != null) DrawBanner(g);
+        else if (Style.Digital) DrawDigits(g, now);
         else DrawHands(g, now);
     }
 
@@ -866,6 +948,17 @@ class Clock
         {
             g.DrawString(now.ToString("HH:mm"), timeFont, ink, new RectangleF(Center.X - Radius, Center.Y - Radius * 0.14f, Radius * 2, Radius * 0.5f), Centered);
             g.DrawString(now.ToString("M/d ddd"), dateFont, accent, new RectangleF(Center.X - Radius, Center.Y + Radius * 0.38f, Radius * 2, Radius * 0.26f), Centered);
+        }
+    }
+
+    void DrawBanner(Graphics g)
+    {
+        g.TextRenderingHint = TextRenderingHint.AntiAlias;
+        using (Brush alert = new SolidBrush(Color.FromArgb(222, 56, 48)))
+        using (Brush ink = new SolidBrush(Style.Hands))
+        {
+            g.DrawString(Banner[0], bannerFont, alert, new RectangleF(Center.X - Radius, Center.Y - Radius * 0.14f, Radius * 2, Radius * 0.5f), Centered);
+            g.DrawString(Banner[1], dateFont, ink, new RectangleF(Center.X - Radius, Center.Y + Radius * 0.38f, Radius * 2, Radius * 0.26f), Centered);
         }
     }
 
@@ -1039,6 +1132,11 @@ static class MenuFile
         "#        GET http://127.0.0.1:8000/api?q={選取}",
         "#      朗讀時再點一次「朗讀」就會停止。",
         "#",
+        "#   5. 擷取畫面（檔案會存到「圖片\\喵捷鍵」資料夾）",
+        "#        長截圖        框選可以捲動的內容，自動往下捲並拼成一張長圖（按 Esc 可提早停止）",
+        "#        錄影          框選範圍錄成 MP4（不含聲音），點一下貓咪就停止",
+        "#        錄影 gif      改存成 GIF 動畫（最長 60 秒）",
+        "#",
         "#  其他：",
         "#   - 單獨一行寫 ---  會變成「更多…」清單裡的分隔線",
         "#   - 開頭是 #  的行只是說明，不會出現在選單上",
@@ -1053,6 +1151,9 @@ static class MenuFile
         "---",
         "全螢幕截圖（存到圖片）  = Win+PrtSc",
         "截取目前視窗（複製）    = Alt+PrtSc",
+        "長截圖（可捲動）        = 長截圖",
+        "錄影（MP4）             = 錄影",
+        "錄成 GIF 動畫           = 錄影 gif",
         "---",
         "檔案總管                = Win+E",
         "下載資料夾              = explorer shell:Downloads",
@@ -1315,7 +1416,7 @@ static class Speech
 
         int ticket = Interlocked.Increment(ref generation);
         running = true;
-        Http.InBackground(delegate
+        Background.Run(delegate
         {
             try
             {
@@ -1342,7 +1443,7 @@ static class Speech
             {
                 if (Current(ticket)) running = false;
             }
-        }, "沒辦法朗讀。\n朗讀引擎：" + engine + "\n（預設是 AivisSpeech，請先把 AivisSpeech 打開）");
+        }, "沒辦法朗讀。\n朗讀引擎：" + engine + "\n（預設是 AivisSpeech，請先把 AivisSpeech 打開）", null);
     }
 
     static bool Current(int ticket)
@@ -1420,7 +1521,7 @@ class ApiCall
         bool json = shape.StartsWith("{") || shape.StartsWith("[");
         string target = text == null ? url : Placeholder.Fill(url, Uri.EscapeDataString(text));
         string content = text == null ? body : Placeholder.Fill(body, json ? Http.JsonText(text) : text);
-        Http.InBackground(delegate
+        Background.Run(delegate
         {
             using (WebClient web = Http.Client(target))
             {
@@ -1432,7 +1533,7 @@ class ApiCall
                 web.Headers[HttpRequestHeader.ContentType] = json ? "application/json; charset=utf-8" : "text/plain; charset=utf-8";
                 web.UploadData(target, "POST", Encoding.UTF8.GetBytes(content));
             }
-        }, "沒辦法送出到 " + target);
+        }, "沒辦法送出到 " + target, null);
     }
 }
 
@@ -1446,26 +1547,35 @@ static class Http
         return web;
     }
 
-    public static void InBackground(Action work, string failure)
+    public static string JsonText(string text)
+    {
+        string quoted = new JavaScriptSerializer().Serialize(text);
+        return quoted.Substring(1, quoted.Length - 2);
+    }
+}
+
+static class Background
+{
+    public static void Run(Action work, string failure, Action done)
     {
         SynchronizationContext ui = SynchronizationContext.Current ?? new SynchronizationContext();
         ThreadPool.QueueUserWorkItem(delegate
         {
+            string error = null;
             try
             {
                 work();
             }
             catch (Exception ex)
             {
-                ui.Post(delegate { Ui.Error(failure + "\n\n" + Describe(ex)); }, null);
+                error = failure + "\n\n" + Describe(ex);
             }
+            ui.Post(delegate
+            {
+                if (done != null) done();
+                if (error != null) Ui.Error(error);
+            }, null);
         });
-    }
-
-    public static string JsonText(string text)
-    {
-        string quoted = new JavaScriptSerializer().Serialize(text);
-        return quoted.Substring(1, quoted.Length - 2);
     }
 
     static string Describe(Exception ex)
@@ -1476,6 +1586,1053 @@ static class Http
         if (response != null) return "對方回應錯誤：" + (int)response.StatusCode + " " + response.StatusDescription;
         return "連不上，請確認它已經開啟。（" + web.Status + "）";
     }
+}
+
+static class Captures
+{
+    public static bool IsScrollShot(string action)
+    {
+        string rest;
+        return Verb.Is(action, "長截圖", out rest) || Verb.Is(action, "scrollshot", out rest);
+    }
+
+    public static bool IsRecording(string action, out bool gif)
+    {
+        string options;
+        bool match = Verb.Is(action, "錄影", out options) || Verb.Is(action, "record", out options);
+        gif = options.Equals("gif", StringComparison.OrdinalIgnoreCase);
+        return match;
+    }
+
+    public static string NewFile(string kind, string extension)
+    {
+        string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "喵捷鍵");
+        Directory.CreateDirectory(folder);
+        return Path.Combine(folder, kind + " " + DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss") + extension);
+    }
+
+    public static void SaveImage(Bitmap image, string note)
+    {
+        string path = NewFile("長截圖", ".png");
+        image.Save(path, ImageFormat.Png);
+        try
+        {
+            Clipboard.SetImage(image);
+        }
+        catch (ExternalException)
+        {
+        }
+        image.Dispose();
+        if (note != null) Ui.Error(note);
+        Reveal(path);
+    }
+
+    public static void Reveal(string path)
+    {
+        Process.Start("explorer.exe", "/select,\"" + path + "\"");
+    }
+
+    public static void Discard(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+}
+
+class RegionPicker : Form
+{
+    readonly Bitmap screen;
+    readonly Bitmap dimmed;
+    readonly string hint;
+    readonly Action<Rectangle> picked;
+    readonly Font font;
+    Point start;
+    Rectangle selection;
+    bool dragging;
+
+    RegionPicker(string hint, Action<Rectangle> picked)
+    {
+        this.hint = hint;
+        this.picked = picked;
+        Rectangle all = SystemInformation.VirtualScreen;
+        screen = ScreenGrab.Shot(all, false);
+        dimmed = new Bitmap(screen);
+        using (Graphics g = Graphics.FromImage(dimmed))
+        using (Brush shade = new SolidBrush(Color.FromArgb(110, 0, 0, 0)))
+            g.FillRectangle(shade, 0, 0, all.Width, all.Height);
+        using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) font = new Font(Fonts.Ui, 16f * g.DpiX / 96f, FontStyle.Bold, GraphicsUnit.Pixel);
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        Bounds = all;
+        Cursor = Cursors.Cross;
+        DoubleBuffered = true;
+        KeyPreview = true;
+    }
+
+    public static void Pick(string hint, Action<Rectangle> picked)
+    {
+        RegionPicker picker = new RegionPicker(hint, picked);
+        picker.Show();
+        picker.Activate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.DrawImage(dimmed, 0, 0, dimmed.Width, dimmed.Height);
+        if (selection.Width > 0 && selection.Height > 0)
+        {
+            g.DrawImage(screen, selection, selection, GraphicsUnit.Pixel);
+            using (Pen pen = new Pen(Color.FromArgb(56, 200, 227), 2f)) g.DrawRectangle(pen, selection);
+            Label(g, selection.Width + " × " + selection.Height, new Point(selection.Left, Math.Max(0, selection.Top - font.Height - 16)));
+        }
+        else if (!dragging)
+        {
+            Rectangle primary = Screen.PrimaryScreen.Bounds;
+            Size size = TextRenderer.MeasureText(hint, font);
+            Label(g, hint, new Point(primary.Left - Left + (primary.Width - size.Width) / 2, primary.Top - Top + 48));
+        }
+    }
+
+    void Label(Graphics g, string text, Point at)
+    {
+        Size size = TextRenderer.MeasureText(text, font);
+        Rectangle box = new Rectangle(at.X, at.Y, size.Width + 24, size.Height + 12);
+        using (Brush back = new SolidBrush(Color.FromArgb(225, 11, 35, 48))) g.FillRectangle(back, box);
+        TextRenderer.DrawText(g, text, font, box, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left)
+        {
+            Close();
+            return;
+        }
+        dragging = true;
+        start = e.Location;
+        selection = Rectangle.Empty;
+        Invalidate();
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (!dragging) return;
+        Rectangle old = selection;
+        selection = Rectangle.FromLTRB(Math.Min(start.X, e.X), Math.Min(start.Y, e.Y), Math.Max(start.X, e.X), Math.Max(start.Y, e.Y));
+        Invalidate(Rectangle.Inflate(Rectangle.Union(old, selection), 8, font.Height + 40));
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (!dragging) return;
+        dragging = false;
+        Rectangle chosen = selection.Width < 8 || selection.Height < 8
+            ? Screen.FromPoint(PointToScreen(e.Location)).Bounds
+            : new Rectangle(selection.X + Left, selection.Y + Top, selection.Width, selection.Height);
+        Close();
+        picked(chosen);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.KeyCode == Keys.Escape) Close();
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        base.OnClosed(e);
+        screen.Dispose();
+        dimmed.Dispose();
+        font.Dispose();
+    }
+}
+
+class RegionFrame : LayeredWindow
+{
+    public RegionFrame(Rectangle region)
+    {
+        Bounds = Rectangle.Inflate(region, 4, 4);
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams cp = base.CreateParams;
+            cp.ExStyle |= 0x20 | 0x08000000;
+            return cp;
+        }
+    }
+
+    protected override bool ShowWithoutActivation
+    {
+        get { return true; }
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        using (Bitmap frame = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb))
+        {
+            using (Graphics g = Graphics.FromImage(frame))
+            using (Pen pen = new Pen(Color.FromArgb(222, 56, 48), 3f) { DashStyle = DashStyle.Dash })
+                g.DrawRectangle(pen, 1.5f, 1.5f, Width - 3f, Height - 3f);
+            Present(frame);
+        }
+    }
+}
+
+static class ScreenGrab
+{
+    static readonly bool CanExclude = WindowsBuild() >= 19041;
+
+    public static Bitmap Shot(Rectangle region, bool withCursor)
+    {
+        Bitmap shot = new Bitmap(region.Width, region.Height, PixelFormat.Format32bppRgb);
+        Into(shot, region.Location, withCursor);
+        return shot;
+    }
+
+    public static void Into(Bitmap target, Point origin, bool withCursor)
+    {
+        using (Graphics g = Graphics.FromImage(target))
+        {
+            IntPtr screen = Native.GetDC(IntPtr.Zero);
+            IntPtr hdc = g.GetHdc();
+            try
+            {
+                Native.BitBlt(hdc, 0, 0, target.Width, target.Height, screen, origin.X, origin.Y, 0x00CC0020 | 0x40000000);
+            }
+            finally
+            {
+                g.ReleaseHdc(hdc);
+                Native.ReleaseDC(IntPtr.Zero, screen);
+            }
+            if (withCursor) DrawCursor(g, origin);
+        }
+    }
+
+    public static void Exclude(IntPtr window, bool excluded)
+    {
+        if (CanExclude) Native.SetWindowDisplayAffinity(window, excluded ? 0x11u : 0u);
+    }
+
+    static void DrawCursor(Graphics g, Point origin)
+    {
+        Native.CURSORINFO info = new Native.CURSORINFO { cbSize = Marshal.SizeOf(typeof(Native.CURSORINFO)) };
+        if (!Native.GetCursorInfo(ref info) || (info.flags & 1) == 0) return;
+        Native.ICONINFO icon;
+        if (!Native.GetIconInfo(info.hCursor, out icon)) return;
+        if (icon.hbmMask != IntPtr.Zero) Native.DeleteObject(icon.hbmMask);
+        if (icon.hbmColor != IntPtr.Zero) Native.DeleteObject(icon.hbmColor);
+        IntPtr hdc = g.GetHdc();
+        try
+        {
+            Native.DrawIconEx(hdc, info.ptScreenPos.X - origin.X - icon.xHotspot, info.ptScreenPos.Y - origin.Y - icon.yHotspot, info.hCursor, 0, 0, 0, IntPtr.Zero, 3);
+        }
+        finally
+        {
+            g.ReleaseHdc(hdc);
+        }
+    }
+
+    static int WindowsBuild()
+    {
+        using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+        {
+            int build;
+            return key != null && int.TryParse(Convert.ToString(key.GetValue("CurrentBuildNumber")), out build) ? build : 0;
+        }
+    }
+}
+
+static class ScrollShot
+{
+    public static Bitmap Capture(Rectangle region, out string note)
+    {
+        note = null;
+        Point home = Cursor.Position;
+        Point center = new Point(region.X + region.Width / 2, region.Y + region.Height / 2);
+        Native.SetCursorPos(center.X, center.Y);
+        Thread.Sleep(300);
+        Native.GetAsyncKeyState(0x1B);
+        bool[] unstable;
+        Bitmap first = Settle(region, out unstable);
+        Stitcher stitcher = new Stitcher(first, unstable);
+        int notches = 1;
+        double perNotch = 100;
+        int steps = 0;
+        try
+        {
+            while (!stitcher.Full && (Native.GetAsyncKeyState(0x1B) & 0x8001) == 0)
+            {
+                Native.SetCursorPos(center.X, center.Y);
+                Native.mouse_event(0x0800, 0, 0, unchecked((uint)(-120 * notches)), UIntPtr.Zero);
+                Bitmap frame = Settle(region, out unstable);
+                int moved = stitcher.Add(frame, unstable, (int)(notches * perNotch));
+                if (moved == 0) break;
+                if (moved < 0)
+                {
+                    note = "畫面一次變化太大，長截圖先停在這裡。";
+                    break;
+                }
+                steps++;
+                perNotch = (double)moved / notches;
+                notches = Math.Max(1, Math.Min(10, (int)(region.Height * 0.4 / perNotch)));
+            }
+        }
+        finally
+        {
+            Native.SetCursorPos(home.X, home.Y);
+        }
+        if (steps == 0 && note == null) note = "沒有偵測到捲動，所以只存了一張一般截圖。\n\n請把框選範圍放在可以捲動的內容上（例如網頁內文）再試一次。";
+        return stitcher.Result();
+    }
+
+    static Bitmap Settle(Rectangle region, out bool[] unstable)
+    {
+        Bitmap last = ScreenGrab.Shot(region, false);
+        bool[] unused;
+        ulong[] lastRows = Stitcher.Rows(last, out unused);
+        unstable = new bool[lastRows.Length];
+        for (int attempt = 0; attempt < 15; attempt++)
+        {
+            Thread.Sleep(80);
+            Bitmap next = ScreenGrab.Shot(region, false);
+            ulong[] nextRows = Stitcher.Rows(next, out unused);
+            bool same = true;
+            for (int y = 0; y < nextRows.Length; y++)
+            {
+                unstable[y] = nextRows[y] != lastRows[y];
+                same &= !unstable[y];
+            }
+            last.Dispose();
+            last = next;
+            lastRows = nextRows;
+            if (same) break;
+        }
+        return last;
+    }
+}
+
+class Stitcher
+{
+    const int MaxHeight = 20000;
+    readonly List<Bitmap> strips = new List<Bitmap>();
+    readonly int width;
+    readonly int height;
+    Bitmap last;
+    ulong[] lastRows;
+    bool[] lastUnstable;
+    bool started;
+    int footer;
+    int total;
+
+    public Stitcher(Bitmap first, bool[] unstable)
+    {
+        width = first.Width;
+        height = first.Height;
+        last = first;
+        lastUnstable = unstable;
+        bool[] unused;
+        lastRows = Rows(first, out unused);
+    }
+
+    public bool Full
+    {
+        get { return total >= MaxHeight; }
+    }
+
+    public int Add(Bitmap frame, bool[] unstable, int expected)
+    {
+        bool[] usable;
+        ulong[] rows = Rows(frame, out usable);
+        bool[] same = new bool[height];
+        bool unchanged = true;
+        for (int y = 0; y < height; y++)
+        {
+            same[y] = rows[y] == lastRows[y] || unstable[y] || lastUnstable[y];
+            unchanged &= same[y];
+            usable[y] &= !unstable[y];
+        }
+        if (unchanged)
+        {
+            frame.Dispose();
+            return 0;
+        }
+        int top = 0;
+        while (same[top]) top++;
+        int bottom = 0;
+        while (same[height - 1 - bottom]) bottom++;
+        top = Math.Min(top, height / 3);
+        bottom = Math.Min(bottom, started ? footer : height / 3);
+        int moved = Offset(lastRows, lastUnstable, rows, usable, top, height - bottom, expected);
+        if (moved <= 0)
+        {
+            frame.Dispose();
+            return -1;
+        }
+        if (!started) Keep(Slice(last, 0, height - bottom));
+        else if (bottom < footer) Keep(Slice(last, height - footer, footer - bottom));
+        Keep(Slice(frame, height - bottom - moved, moved));
+        started = true;
+        footer = bottom;
+        last.Dispose();
+        last = frame;
+        lastRows = rows;
+        lastUnstable = unstable;
+        return moved;
+    }
+
+    void Keep(Bitmap strip)
+    {
+        strips.Add(strip);
+        total += strip.Height;
+    }
+
+    public Bitmap Result()
+    {
+        if (!started) return last;
+        if (footer > 0) strips.Add(Slice(last, height - footer, footer));
+        last.Dispose();
+        int sum = 0;
+        foreach (Bitmap strip in strips) sum += strip.Height;
+        Bitmap result = new Bitmap(width, sum, PixelFormat.Format32bppRgb);
+        using (Graphics g = Graphics.FromImage(result))
+        {
+            int y = 0;
+            foreach (Bitmap strip in strips)
+            {
+                g.DrawImage(strip, new Rectangle(0, y, width, strip.Height));
+                y += strip.Height;
+                strip.Dispose();
+            }
+        }
+        return result;
+    }
+
+    public static ulong[] Rows(Bitmap frame, out bool[] informative)
+    {
+        int w = frame.Width;
+        int h = frame.Height;
+        ulong[] rows = new ulong[h];
+        informative = new bool[h];
+        int[] line = new int[w];
+        BitmapData data = frame.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+        try
+        {
+            for (int y = 0; y < h; y++)
+            {
+                Marshal.Copy(data.Scan0 + y * data.Stride, line, 0, w);
+                ulong hash = 14695981039346656037UL;
+                int firstPixel = line[0] & 0xFFFFFF;
+                bool varied = false;
+                for (int x = 0; x < w; x++)
+                {
+                    int pixel = line[x] & 0xFFFFFF;
+                    varied |= pixel != firstPixel;
+                    hash = (hash ^ (ulong)pixel) * 1099511628211UL;
+                }
+                rows[y] = hash;
+                informative[y] = varied;
+            }
+        }
+        finally
+        {
+            frame.UnlockBits(data);
+        }
+        return rows;
+    }
+
+    static int Offset(ulong[] before, bool[] shaky, ulong[] after, bool[] usable, int top, int bottom, int expected)
+    {
+        int band = bottom - top;
+        int limit = band - Math.Max(16, band / 8);
+        int[] matched = new int[limit + 1];
+        int[] counted = new int[limit + 1];
+        for (int shift = 1; shift <= limit; shift++)
+        {
+            for (int y = top; y + shift < bottom; y++)
+            {
+                if (!usable[y] || shaky[y + shift]) continue;
+                counted[shift]++;
+                if (after[y] == before[y + shift]) matched[shift]++;
+            }
+        }
+        int chosen = Pick(matched, counted, 1.0, expected);
+        if (chosen < 0) chosen = Pick(matched, counted, 0.9, expected);
+        if (chosen < 0)
+        {
+            for (int shift = 1; shift <= limit; shift++)
+                if (counted[shift] == 0 && (chosen < 0 || Math.Abs(shift - expected) < Math.Abs(chosen - expected))) chosen = shift;
+        }
+        return chosen;
+    }
+
+    static int Pick(int[] matched, int[] counted, double agreement, int expected)
+    {
+        int strongest = 0;
+        for (int shift = 1; shift < matched.Length; shift++)
+            if (counted[shift] > 0 && matched[shift] >= counted[shift] * agreement) strongest = Math.Max(strongest, matched[shift]);
+        if (strongest == 0) return -1;
+        int chosen = -1;
+        for (int shift = 1; shift < matched.Length; shift++)
+            if (counted[shift] > 0 && matched[shift] >= counted[shift] * agreement && matched[shift] >= strongest * 0.8
+                && (chosen < 0 || Math.Abs(shift - expected) < Math.Abs(chosen - expected))) chosen = shift;
+        return chosen;
+    }
+
+    static Bitmap Slice(Bitmap source, int y, int h)
+    {
+        Bitmap part = new Bitmap(source.Width, h, PixelFormat.Format32bppRgb);
+        using (Graphics g = Graphics.FromImage(part))
+            g.DrawImage(source, new Rectangle(0, 0, source.Width, h), new Rectangle(0, y, source.Width, h), GraphicsUnit.Pixel);
+        return part;
+    }
+}
+
+class Recorder
+{
+    readonly Rectangle region;
+    readonly bool gif;
+    readonly string path;
+    readonly Stopwatch clock = new Stopwatch();
+    volatile bool stopping;
+
+    public Recorder(Rectangle region, bool gif, string path)
+    {
+        this.region = region;
+        this.gif = gif;
+        this.path = path;
+    }
+
+    public bool Saved { get; private set; }
+
+    public TimeSpan Elapsed
+    {
+        get { return clock.Elapsed; }
+    }
+
+    public void Stop()
+    {
+        stopping = true;
+    }
+
+    public void Run()
+    {
+        Thread.Sleep(300);
+        int fps = gif ? 10 : 15;
+        TimeSpan limit = gif ? TimeSpan.FromSeconds(60) : TimeSpan.FromMinutes(30);
+        using (IFrameWriter writer = gif ? (IFrameWriter)new GifWriter(path, region.Size) : new Mp4Writer(path, region.Size, fps))
+        using (Bitmap frame = new Bitmap(region.Width, region.Height, PixelFormat.Format32bppRgb))
+        {
+            long step = TimeSpan.TicksPerSecond / fps;
+            long next = 0;
+            clock.Start();
+            do
+            {
+                ScreenGrab.Into(frame, region.Location, true);
+                writer.Write(frame, clock.Elapsed);
+                next += step;
+                long wait = next - clock.Elapsed.Ticks;
+                if (wait > 0) Thread.Sleep(TimeSpan.FromTicks(wait));
+                else next = clock.Elapsed.Ticks;
+            }
+            while (!stopping && clock.Elapsed < limit);
+            writer.Finish(clock.Elapsed);
+            Saved = true;
+        }
+    }
+}
+
+interface IFrameWriter : IDisposable
+{
+    void Write(Bitmap frame, TimeSpan time);
+    void Finish(TimeSpan end);
+}
+
+class GifWriter : IFrameWriter
+{
+    readonly FileStream file;
+    readonly int width;
+    readonly int height;
+    readonly int[] counts = new int[32768];
+    readonly int[] sumR = new int[32768];
+    readonly int[] sumG = new int[32768];
+    readonly int[] sumB = new int[32768];
+    readonly byte[] map = new byte[32768];
+    int[] previous;
+    byte[] pending;
+    TimeSpan pendingTime;
+
+    public GifWriter(string path, Size size)
+    {
+        width = size.Width;
+        height = size.Height;
+        file = new FileStream(path, FileMode.Create, FileAccess.Write);
+        Write(Encoding.ASCII.GetBytes("GIF89a"));
+        Write(new[] { (byte)width, (byte)(width >> 8), (byte)height, (byte)(height >> 8), (byte)0x70, (byte)0, (byte)0 });
+        Write(new byte[] { 0x21, 0xFF, 0x0B });
+        Write(Encoding.ASCII.GetBytes("NETSCAPE2.0"));
+        Write(new byte[] { 0x03, 0x01, 0x00, 0x00, 0x00 });
+    }
+
+    public void Write(Bitmap frame, TimeSpan time)
+    {
+        int[] pixels = Pixels(frame);
+        Rectangle changed = previous == null ? new Rectangle(0, 0, width, height) : Changed(previous, pixels);
+        if (changed.IsEmpty) return;
+        Flush(time);
+        pending = Encode(pixels, changed);
+        pendingTime = time;
+        previous = pixels;
+    }
+
+    public void Finish(TimeSpan end)
+    {
+        Flush(end);
+        file.WriteByte(0x3B);
+        file.Flush();
+    }
+
+    public void Dispose()
+    {
+        file.Dispose();
+    }
+
+    void Write(byte[] bytes)
+    {
+        file.Write(bytes, 0, bytes.Length);
+    }
+
+    void Flush(TimeSpan until)
+    {
+        if (pending == null) return;
+        int delay = (int)Math.Max(2, Math.Min(65535, Math.Round((until - pendingTime).TotalMilliseconds / 10)));
+        Write(new byte[] { 0x21, 0xF9, 0x04, 0x04, (byte)delay, (byte)(delay >> 8), 0x00, 0x00 });
+        Write(pending);
+        pending = null;
+    }
+
+    int[] Pixels(Bitmap frame)
+    {
+        int[] pixels = new int[width * height];
+        BitmapData data = frame.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+        try
+        {
+            for (int y = 0; y < height; y++) Marshal.Copy(data.Scan0 + y * data.Stride, pixels, y * width, width);
+        }
+        finally
+        {
+            frame.UnlockBits(data);
+        }
+        for (int i = 0; i < pixels.Length; i++) pixels[i] &= 0xFFFFFF;
+        return pixels;
+    }
+
+    Rectangle Changed(int[] before, int[] after)
+    {
+        int top = 0;
+        while (top < height && SameRow(before, after, top)) top++;
+        if (top == height) return Rectangle.Empty;
+        int bottom = height - 1;
+        while (SameRow(before, after, bottom)) bottom--;
+        int left = width;
+        int right = -1;
+        for (int y = top; y <= bottom; y++)
+        {
+            int row = y * width;
+            for (int x = 0; x < left; x++)
+                if (before[row + x] != after[row + x]) { left = x; break; }
+            for (int x = width - 1; x > right; x--)
+                if (before[row + x] != after[row + x]) { right = x; break; }
+        }
+        return Rectangle.FromLTRB(left, top, right + 1, bottom + 1);
+    }
+
+    bool SameRow(int[] before, int[] after, int y)
+    {
+        int row = y * width;
+        for (int x = 0; x < width; x++)
+            if (before[row + x] != after[row + x]) return false;
+        return true;
+    }
+
+    byte[] Encode(int[] pixels, Rectangle area)
+    {
+        List<int> used = new List<int>();
+        for (int y = area.Top; y < area.Bottom; y++)
+            for (int x = area.Left; x < area.Right; x++)
+            {
+                int c = pixels[y * width + x];
+                int key = Key(c);
+                if (counts[key]++ == 0) used.Add(key);
+                sumR[key] += (c >> 16) & 0xFF;
+                sumG[key] += (c >> 8) & 0xFF;
+                sumB[key] += c & 0xFF;
+            }
+        used.Sort((a, b) => counts[b].CompareTo(counts[a]));
+
+        int colors = Math.Min(256, used.Count);
+        byte[] palette = new byte[256 * 3];
+        for (int i = 0; i < colors; i++)
+        {
+            int k = used[i];
+            palette[i * 3] = (byte)(sumR[k] / counts[k]);
+            palette[i * 3 + 1] = (byte)(sumG[k] / counts[k]);
+            palette[i * 3 + 2] = (byte)(sumB[k] / counts[k]);
+        }
+        for (int i = 0; i < used.Count; i++)
+        {
+            int k = used[i];
+            if (i < colors)
+            {
+                map[k] = (byte)i;
+            }
+            else
+            {
+                int r = sumR[k] / counts[k], g = sumG[k] / counts[k], b = sumB[k] / counts[k];
+                int best = 0, bestDistance = int.MaxValue;
+                for (int j = 0; j < colors; j++)
+                {
+                    int dr = r - palette[j * 3], dg = g - palette[j * 3 + 1], db = b - palette[j * 3 + 2];
+                    int distance = dr * dr + dg * dg + db * db;
+                    if (distance < bestDistance) { bestDistance = distance; best = j; }
+                }
+                map[k] = (byte)best;
+            }
+        }
+        foreach (int k in used) counts[k] = sumR[k] = sumG[k] = sumB[k] = 0;
+
+        byte[] indices = new byte[area.Width * area.Height];
+        int n = 0;
+        for (int y = area.Top; y < area.Bottom; y++)
+            for (int x = area.Left; x < area.Right; x++)
+                indices[n++] = map[Key(pixels[y * width + x])];
+
+        MemoryStream block = new MemoryStream();
+        block.WriteByte(0x2C);
+        foreach (int value in new[] { area.Left, area.Top, area.Width, area.Height })
+        {
+            block.WriteByte((byte)value);
+            block.WriteByte((byte)(value >> 8));
+        }
+        block.WriteByte(0x87);
+        block.Write(palette, 0, palette.Length);
+        Lzw(block, indices);
+        return block.ToArray();
+    }
+
+    static int Key(int c)
+    {
+        return ((c >> 9) & 0x7C00) | ((c >> 6) & 0x3E0) | ((c >> 3) & 0x1F);
+    }
+
+    static void Lzw(Stream output, byte[] data)
+    {
+        MemoryStream bytes = new MemoryStream();
+        Dictionary<int, int> table = new Dictionary<int, int>();
+        int codeSize = 9, next = 258, buffer = 0, bits = 0;
+        Action<int> emit = code =>
+        {
+            buffer |= code << bits;
+            bits += codeSize;
+            while (bits >= 8)
+            {
+                bytes.WriteByte((byte)buffer);
+                buffer >>= 8;
+                bits -= 8;
+            }
+        };
+        emit(256);
+        int prefix = data[0];
+        for (int i = 1; i < data.Length; i++)
+        {
+            int key = (prefix << 8) | data[i];
+            int code;
+            if (table.TryGetValue(key, out code))
+            {
+                prefix = code;
+                continue;
+            }
+            emit(prefix);
+            table[key] = next++;
+            if (next > (1 << codeSize) && codeSize < 12) codeSize++;
+            if (next == 4096)
+            {
+                emit(256);
+                table.Clear();
+                next = 258;
+                codeSize = 9;
+            }
+            prefix = data[i];
+        }
+        emit(prefix);
+        emit(257);
+        if (bits > 0) bytes.WriteByte((byte)buffer);
+
+        output.WriteByte(8);
+        byte[] all = bytes.ToArray();
+        for (int start = 0; start < all.Length; start += 255)
+        {
+            int length = Math.Min(255, all.Length - start);
+            output.WriteByte((byte)length);
+            output.Write(all, start, length);
+        }
+        output.WriteByte(0);
+    }
+}
+
+class Mp4Writer : IFrameWriter
+{
+    static readonly Guid MajorType = new Guid("48eba18e-f8c9-4687-bf11-0a74c9f96a8f");
+    static readonly Guid Subtype = new Guid("f7e34c9a-42e8-4714-b74b-cb29d72c35e5");
+    static readonly Guid AverageBitrate = new Guid("20332624-fb0d-4d9e-bd0d-cbf6786c102e");
+    static readonly Guid InterlaceMode = new Guid("e2724bb8-e676-4806-b4b2-a8d6efb44ccd");
+    static readonly Guid FrameSize = new Guid("1652c33d-d6b2-4012-b834-72030849a37d");
+    static readonly Guid FrameRate = new Guid("c459a2e8-3d2c-4e44-b132-fee5156c7bb0");
+    static readonly Guid PixelAspectRatio = new Guid("c6376a1e-8d0a-4027-be45-6d9a0ad39bb6");
+    static readonly Guid Video = new Guid("73646976-0000-0010-8000-00aa00389b71");
+    static readonly Guid H264 = new Guid("34363248-0000-0010-8000-00aa00389b71");
+    static readonly Guid Rgb32 = new Guid("00000016-0000-0010-8000-00aa00389b71");
+
+    readonly int width;
+    readonly int height;
+    readonly long frameTicks;
+    MediaFoundation.IMFSinkWriter writer;
+    int stream;
+    long lastTicks = -1;
+    bool started;
+
+    public Mp4Writer(string path, Size size, int fps)
+    {
+        width = size.Width;
+        height = size.Height;
+        frameTicks = TimeSpan.TicksPerSecond / fps;
+        if (width > 4096 || height > 4096) throw new InvalidOperationException("範圍太大了，MP4 最大支援 4096 × 4096。請框小一點，或改用「錄影 gif」。");
+        try
+        {
+            MediaFoundation.MFStartup(0x20070, 0);
+        }
+        catch (DllNotFoundException)
+        {
+            throw new InvalidOperationException("這台電腦缺少 Windows 的媒體功能（Media Feature Pack），沒辦法存成 MP4。可以改用「錄影 gif」。");
+        }
+        started = true;
+        try
+        {
+            MediaFoundation.MFCreateSinkWriterFromURL(path, IntPtr.Zero, IntPtr.Zero, out writer);
+            MediaFoundation.IMFMediaType output = MediaType(H264, fps);
+            MediaFoundation.IMFMediaType input = MediaType(Rgb32, fps);
+            try
+            {
+                output.SetUINT32(AverageBitrate, (int)Math.Max(1000000L, Math.Min(20000000L, (long)width * height * fps / 6)));
+                writer.AddStream(output, out stream);
+                writer.SetInputMediaType(stream, input, IntPtr.Zero);
+                writer.BeginWriting();
+            }
+            finally
+            {
+                Release(output);
+                Release(input);
+            }
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    public void Write(Bitmap frame, TimeSpan time)
+    {
+        long ticks = time.Ticks;
+        if (ticks <= lastTicks) return;
+        int stride = width * 4;
+        MediaFoundation.IMFMediaBuffer buffer = null;
+        MediaFoundation.IMFSample sample = null;
+        try
+        {
+            MediaFoundation.MFCreateMemoryBuffer(stride * height, out buffer);
+            IntPtr target;
+            int maxLength, currentLength;
+            buffer.Lock(out target, out maxLength, out currentLength);
+            BitmapData data = frame.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            try
+            {
+                MediaFoundation.MFCopyImage(target, stride, data.Scan0 + (height - 1) * data.Stride, -data.Stride, stride, height);
+            }
+            finally
+            {
+                frame.UnlockBits(data);
+                buffer.Unlock();
+            }
+            buffer.SetCurrentLength(stride * height);
+            MediaFoundation.MFCreateSample(out sample);
+            sample.AddBuffer(buffer);
+            sample.SetSampleTime(ticks);
+            sample.SetSampleDuration(frameTicks);
+            writer.WriteSample(stream, sample);
+            lastTicks = ticks;
+        }
+        finally
+        {
+            Release(sample);
+            Release(buffer);
+        }
+    }
+
+    public void Finish(TimeSpan end)
+    {
+        writer.Complete();
+    }
+
+    public void Dispose()
+    {
+        Release(writer);
+        writer = null;
+        if (started) MediaFoundation.MFShutdown();
+        started = false;
+    }
+
+    MediaFoundation.IMFMediaType MediaType(Guid format, int fps)
+    {
+        MediaFoundation.IMFMediaType type;
+        MediaFoundation.MFCreateMediaType(out type);
+        type.SetGUID(MajorType, Video);
+        type.SetGUID(Subtype, format);
+        type.SetUINT32(InterlaceMode, 2);
+        type.SetUINT64(FrameSize, ((long)width << 32) | (uint)height);
+        type.SetUINT64(FrameRate, ((long)fps << 32) | 1);
+        type.SetUINT64(PixelAspectRatio, (1L << 32) | 1);
+        return type;
+    }
+
+    static void Release(object com)
+    {
+        if (com != null) Marshal.ReleaseComObject(com);
+    }
+}
+
+static class MediaFoundation
+{
+    [ComImport, Guid("44ae0fa8-ea31-4109-8d2e-4cae4997c555"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IMFMediaType
+    {
+        void GetItem();
+        void GetItemType();
+        void CompareItem();
+        void Compare();
+        void GetUINT32();
+        void GetUINT64();
+        void GetDouble();
+        void GetGUID();
+        void GetStringLength();
+        void GetString();
+        void GetAllocatedString();
+        void GetBlobSize();
+        void GetBlob();
+        void GetAllocatedBlob();
+        void GetUnknown();
+        void SetItem();
+        void DeleteItem();
+        void DeleteAllItems();
+        void SetUINT32([In, MarshalAs(UnmanagedType.LPStruct)] Guid key, int value);
+        void SetUINT64([In, MarshalAs(UnmanagedType.LPStruct)] Guid key, long value);
+        void SetDouble();
+        void SetGUID([In, MarshalAs(UnmanagedType.LPStruct)] Guid key, [In, MarshalAs(UnmanagedType.LPStruct)] Guid value);
+    }
+
+    [ComImport, Guid("c40a00f2-b93a-4d80-ae8c-5a1c634f58e4"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IMFSample
+    {
+        void GetItem();
+        void GetItemType();
+        void CompareItem();
+        void Compare();
+        void GetUINT32();
+        void GetUINT64();
+        void GetDouble();
+        void GetGUID();
+        void GetStringLength();
+        void GetString();
+        void GetAllocatedString();
+        void GetBlobSize();
+        void GetBlob();
+        void GetAllocatedBlob();
+        void GetUnknown();
+        void SetItem();
+        void DeleteItem();
+        void DeleteAllItems();
+        void SetUINT32();
+        void SetUINT64();
+        void SetDouble();
+        void SetGUID();
+        void SetString();
+        void SetBlob();
+        void SetUnknown();
+        void LockStore();
+        void UnlockStore();
+        void GetCount();
+        void GetItemByIndex();
+        void CopyAllItems();
+        void GetSampleFlags();
+        void SetSampleFlags();
+        void GetSampleTime();
+        void SetSampleTime(long time);
+        void GetSampleDuration();
+        void SetSampleDuration(long duration);
+        void GetBufferCount();
+        void GetBufferByIndex();
+        void ConvertToContiguousBuffer();
+        void AddBuffer(IMFMediaBuffer buffer);
+    }
+
+    [ComImport, Guid("045fa593-8799-42b8-bc8d-8968c6453507"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IMFMediaBuffer
+    {
+        void Lock(out IntPtr buffer, out int maxLength, out int currentLength);
+        void Unlock();
+        void GetCurrentLength();
+        void SetCurrentLength(int length);
+    }
+
+    [ComImport, Guid("3137f1cd-fe5e-4805-a5d8-fb477448cb3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IMFSinkWriter
+    {
+        void AddStream(IMFMediaType type, out int index);
+        void SetInputMediaType(int index, IMFMediaType type, IntPtr encodingParameters);
+        void BeginWriting();
+        void WriteSample(int index, IMFSample sample);
+        void SendStreamTick();
+        void PlaceMarker();
+        void NotifyEndOfSegment();
+        void Flush();
+        void Complete();
+    }
+
+    [DllImport("mfplat.dll", PreserveSig = false)] public static extern void MFStartup(int version, int flags);
+    [DllImport("mfplat.dll", PreserveSig = false)] public static extern void MFShutdown();
+    [DllImport("mfplat.dll", PreserveSig = false)] public static extern void MFCreateMediaType(out IMFMediaType type);
+    [DllImport("mfplat.dll", PreserveSig = false)] public static extern void MFCreateSample(out IMFSample sample);
+    [DllImport("mfplat.dll", PreserveSig = false)] public static extern void MFCreateMemoryBuffer(int maxLength, out IMFMediaBuffer buffer);
+    [DllImport("mfplat.dll", PreserveSig = false)] public static extern void MFCopyImage(IntPtr destination, int destinationStride, IntPtr source, int sourceStride, int widthInBytes, int lines);
+    [DllImport("mfreadwrite.dll", PreserveSig = false)] public static extern void MFCreateSinkWriterFromURL([MarshalAs(UnmanagedType.LPWStr)] string url, IntPtr byteStream, IntPtr attributes, out IMFSinkWriter writer);
 }
 
 static class Launcher
@@ -1585,6 +2742,25 @@ static class Ui
 
 static class Native
 {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CURSORINFO
+    {
+        public int cbSize;
+        public int flags;
+        public IntPtr hCursor;
+        public Point ptScreenPos;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ICONINFO
+    {
+        public bool fIcon;
+        public int xHotspot;
+        public int yHotspot;
+        public IntPtr hbmMask;
+        public IntPtr hbmColor;
+    }
+
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
     public struct BLENDFUNCTION
     {
@@ -1602,16 +2778,24 @@ static class Native
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
     [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint affinity);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extraInfo);
+    [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] public static extern bool GetCursorInfo(ref CURSORINFO info);
+    [DllImport("user32.dll")] public static extern bool GetIconInfo(IntPtr icon, out ICONINFO info);
+    [DllImport("user32.dll")] public static extern bool DrawIconEx(IntPtr hdc, int x, int y, IntPtr icon, int width, int height, int step, IntPtr brush, int flags);
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extraInfo);
     [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint mapType);
     [DllImport("user32.dll")] static extern bool SystemParametersInfo(int action, int param, out bool value, int winIni);
-    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hWnd);
-    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hWnd, IntPtr hdc);
+    [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr hWnd, IntPtr hdc);
+    [DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr hdcDest, int x, int y, int width, int height, IntPtr hdcSource, int sourceX, int sourceY, int operation);
     [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr hWnd, IntPtr hdcDst, IntPtr pptDst, ref Size psize, IntPtr hdcSrc, ref Point pptSrc, int crKey, ref BLENDFUNCTION pblend, int dwFlags);
     [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr hdc);
     [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hdc);
     [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
-    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr obj);
 
     public static bool AnimationsEnabled()
     {

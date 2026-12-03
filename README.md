@@ -12,6 +12,8 @@
 - **A live clock with three styles**: Classic, Night and Digital. The time always comes from your computer's clock.
 - **A jelly bubble menu**: click the cat and your four favorite actions pop out of her head. Everything else sits under "More…". Each bubble shows its keyboard shortcut, so you learn it just by using it.
 - **Customizable with a plain text file**: keyboard shortcuts, websites (optionally in Chrome), programs, files and folders.
+- **Scrolling screenshots**: select an area and she scrolls it for you, stitching everything into one tall image. Fixed headers and footers appear only once.
+- **Screen recording to MP4 or GIF**: select an area (or click once for the whole screen), then click ErrorMeow to stop. The mouse pointer is included; sound is not.
 - **Does things with the text you select**: select text in any app, click a bubble, and she reads it aloud with [AivisSpeech](https://aivis-project.com/) (or VOICEVOX), searches or translates it, or sends it to a local API.
 - **Nothing to install**: Windows' built-in C# compiler builds the app from one readable source file the first time you start it.
 - **Stays out of your way**: remembers its position and size, can start with Windows, keeps itself on screen, and turns its animations off when Windows "Animation effects" is off.
@@ -94,6 +96,30 @@ VOICEVOX      = 朗讀 http://127.0.0.1:50021 ずんだもん
   - `POST <url>` with no body sends the selected text as plain text.
   - Only errors are shown; the response is ignored.
 
+### Scrolling screenshots and screen recording
+
+```
+長截圖        = 長截圖
+錄影          = 錄影
+錄成 GIF      = 錄影 gif
+```
+
+These three are in the default **More…** list.
+
+- **`長截圖`** (or `scrollshot`): drag a box over the content that scrolls, such as the body of a web page.
+  - ErrorMeow then scrolls it with the mouse wheel and stitches the screens together. Fixed headers and footers appear only once.
+  - It stops at the end of the page, or when you press **Esc**.
+  - The PNG is saved and also copied to the clipboard, so you can paste it right away.
+  - Works with anything that scrolls with the mouse wheel. Elements that float over the content (like a "back to top" button) may appear more than once.
+- **`錄影`** (or `record`): drag a box, or click once to record the whole screen.
+  - A red dashed frame marks the area, and the clock shows the recording time.
+  - **Click ErrorMeow to stop.**
+  - Format: MP4 (H.264, 15 fps, up to 30 minutes), encoded by the Media Foundation built into Windows.
+  - Add `gif` (`錄影 gif`) to save a looping GIF instead (10 fps, up to 60 seconds).
+  - Sound is not recorded.
+- Files go to **Pictures\喵捷鍵**, and File Explorer opens with the new file selected.
+- On Windows 10 version 2004 and later, ErrorMeow hides herself from her own screenshots and recordings, while staying visible to you.
+
 How the text is captured: Pawcut switches back to the app you were using, presses **Ctrl+C**, reads the text, and then puts your previous clipboard content back. In a terminal, select the text first, because Ctrl+C with nothing selected interrupts the running program.
 
 ## How it works
@@ -101,6 +127,7 @@ How the text is captured: Pawcut switches back to the app you were using, presse
 - `啟動喵捷鍵.bat` compiles `src/Pawcut.cs` with the C# compiler (`csc.exe`) that comes with .NET Framework 4, producing `Pawcut.exe`, and then starts it. Running the launcher again rebuilds and restarts the app, which is also how you apply code changes.
 - The whole app is a single C# 5 file built on WinForms and per-pixel-alpha layered windows. It only uses libraries that come with .NET Framework.
 - Drawing order: eyes → cat (with holes where the eyes are) → clock → paws. That order is what makes her look like she's lying on the clock.
+- Screenshots use `BitBlt` with `CAPTUREBLT`, so menus and pop-ups are included. A long screenshot is stitched by comparing a fingerprint of every pixel row between screens. GIFs are written by a small built-in encoder that saves only the changed area of each frame, and MP4s by the Media Foundation Sink Writer.
 - Where things are stored:
   - settings: `HKCU\Software\Pawcut`
   - start with Windows: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Pawcut`
@@ -135,6 +162,8 @@ Pawcut/
 | Bubble colors and bounce | top of `ArcMenu`, and the spring values in `ArcMenu.Frame()` |
 | Eye tracking range | top of `Eye` |
 | Default read-aloud engine | `Speech.DefaultEngine` |
+| Recording frame rate and time limit | `Recorder.Run` |
+| Where screenshots and recordings are saved | `Captures.NewFile` |
 
 ## Uninstalling
 
