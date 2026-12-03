@@ -3,7 +3,8 @@ chcp 65001 >nul
 title 喵捷鍵
 cd /d "%~dp0"
 
-if not exist "src\Pawcut.cs" goto not_unzipped
+if not exist "src\Program.cs" goto not_unzipped
+if exist "src\Pawcut.cs" del "src\Pawcut.cs"
 
 echo.
 echo   A羅喵準備中，請稍候…
@@ -14,7 +15,7 @@ set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
 if not exist "%CSC%" goto no_dotnet
 
-"%CSC%" /nologo /target:winexe /optimize+ /codepage:65001 /out:Pawcut.exe /win32icon:src\icon.ico /resource:src\cat.png,cat.png /resource:src\paws.png,paws.png /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll src\Pawcut.cs > "%TEMP%\Pawcut-build.log" 2>&1
+"%CSC%" /nologo /target:winexe /optimize+ /codepage:65001 /out:Pawcut.exe /win32icon:src\assets\icon.ico /resource:src\assets\cat.png,cat.png /resource:src\assets\paws.png,paws.png /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /recurse:src\*.cs > "%TEMP%\Pawcut-build.log" 2>&1
 if errorlevel 1 goto build_failed
 
 start "" "Pawcut.exe"

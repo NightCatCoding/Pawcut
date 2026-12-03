@@ -13,9 +13,9 @@
 - **果凍泡泡選單**：點一下貓咪，最常用的 4 個功能會從頭上彈出來，其他的收在「更多…」裡。每顆泡泡都寫著它的快捷鍵，用著用著就記住了。
 - **用一個文字檔自訂**：快捷鍵、網址（可指定用 Chrome 開）、程式、檔案、資料夾都可以。
 - **長截圖**：框選範圍，她會自動往下捲，拼成一張長圖；固定的標題列和頁尾只會出現一次。
-- **錄影成 MP4 或 GIF**：框選範圍（或點一下錄整個螢幕），點一下貓咪就停止。會錄到滑鼠游標，不錄聲音。
+- **錄影成 MP4 或 GIF**：框選範圍（或點一下錄整個螢幕），錄影時範圍框和計時一直看得到，按「**■ 停止**」就結束。會錄到滑鼠游標，不錄聲音。
 - **處理你選取的文字**：在任何程式裡選取文字，再點泡泡，她就能用 [AivisSpeech](https://aivis-project.com/)（或 VOICEVOX）朗讀、幫你搜尋或翻譯，或把文字送到本機 API。
-- **不用安裝任何東西**：第一次啟動時，Windows 內建的 C# 編譯器會把唯一一個看得懂的原始碼檔編成程式。
+- **不用安裝任何東西**：第一次啟動時，Windows 內建的 C# 編譯器會把看得懂的原始碼編成程式。
 - **不打擾你**：記得位置和大小、可開機自動啟動、不會跑出螢幕外；Windows 關掉「動畫效果」時，她也會跟著關掉動畫。
 - **重視隱私**：不收集任何資料；只會連到你自己寫在選單裡的網址，例如你電腦上的 AivisSpeech。
 
@@ -37,8 +37,9 @@
 | 移動滑鼠 | 眼睛一直盯著滑鼠 |
 | 點一下貓咪（或按右鍵） | 彈出泡泡選單 |
 | 按住拖曳 | 移動位置，下次開啟會記得 |
+| 時鐘顯示「**已存檔**」時點貓咪 | 打開剛剛的截圖或錄影 |
 | 按 Esc 或點旁邊空白處 | 收起泡泡 |
-| 泡泡「更多…」 | 其他功能，以及編輯選單、時鐘樣式、大小、開機時自動啟動、關於、結束 |
+| 泡泡「更多…」 | 其他功能，以及編輯選單、打開截圖資料夾、時鐘樣式、大小、開機時自動啟動、關於、結束 |
 
 ## 自訂選單
 
@@ -110,20 +111,20 @@ VOICEVOX      = 朗讀 http://127.0.0.1:50021 ずんだもん
   - 存成 PNG，同時複製到剪貼簿，可以直接貼上。
   - 用滑鼠滾輪能捲動的內容都適用。浮在內容上方的元件（例如「回到頂端」按鈕）可能會重複出現。
 - **`錄影`**（或 `record`）：框選範圍，或點一下錄整個螢幕。
-  - 錄影範圍會有紅色虛線框，時鐘會顯示錄影時間。
-  - **點一下貓咪就停止。**
+  - **按範圍旁標籤上的「■ 停止」**，或點一下貓咪，就會停止。
   - 格式：MP4（H.264、每秒 15 張、最長 30 分鐘），用 Windows 內建的 Media Foundation 編碼。
-  - 加上 `gif`（`錄影 gif`）就改存成會循環播放的 GIF（每秒 10 張、最長 60 秒）。
+  - 加上 `gif`（`錄影 gif`）就改存成會循環播放的 GIF（每秒 10 張、最長 60 秒），標籤上會顯示還能錄多久。
   - 不錄聲音。
-- 檔案會存到「**圖片\喵捷鍵**」，存好後會打開檔案總管並選取那個檔案。
-- 在 Windows 10 2004 以後的版本，A羅喵會把自己排除在截圖和錄影之外；你看得到她，錄出來的畫面裡不會有她。
+- 處理中，範圍會一直保留你剛剛框選時的藍色框，旁邊的標籤告訴你現在的狀態（錄影時間、「按 Esc 停止」、「儲存中…」）。框和標籤都不會被拍進成品裡。
+- 完成後，A羅喵會回到最上層，時鐘顯示「**已存檔**」15 秒，點她就會打開檔案。檔案都存在「**圖片\喵捷鍵**」，隨時可以從「**更多… → 打開截圖資料夾**」打開。
+- 在 Windows 10 2004 以後的版本，A羅喵和範圍框會把自己排除在截圖和錄影之外；你看得到，錄出來的畫面裡不會有。更舊的版本則把框畫在範圍外側，一樣不會被錄進去。
 
 文字是這樣抓到的：喵捷鍵會先切回你剛才用的程式、按一下 **Ctrl+C** 把文字讀出來，再把你原本剪貼簿的內容放回去。在終端機裡請記得先選取文字，因為沒選取時按 Ctrl+C 會中斷正在執行的程式。
 
 ## 運作方式
 
-- `啟動喵捷鍵.bat` 會用 .NET Framework 4 內建的 C# 編譯器（`csc.exe`），把 `src/Pawcut.cs` 編成 `Pawcut.exe` 再啟動。重新執行它就會重新編譯並重啟，改完程式碼也是這樣套用。
-- 整個程式只有一個 C# 5 檔案，用 WinForms 加上逐像素透明的分層視窗，只用 .NET Framework 內建的函式庫。
+- `啟動喵捷鍵.bat` 會用 .NET Framework 4 內建的 C# 編譯器（`csc.exe`），把 `src/` 底下所有 `.cs` 檔編成 `Pawcut.exe` 再啟動。重新執行它就會重新編譯並重啟，改完程式碼也是這樣套用。
+- 程式是純 C# 5，用 WinForms 加上逐像素透明的分層視窗，依職責拆成小檔案；只用 .NET Framework 內建的函式庫。
 - 繪製順序：眼睛 → 貓（眼睛位置是挖空的）→ 時鐘 → 手掌。照這個順序畫，看起來就像她趴在時鐘上。
 - 截圖用 `BitBlt` 加上 `CAPTUREBLT`，選單和彈出視窗也拍得到。長截圖靠比對每一列像素的指紋來對齊、拼接畫面。GIF 由內建的小型編碼器寫出，每張只存有變動的區域；MP4 交給 Media Foundation 的 Sink Writer。
 - 資料存在哪裡：
@@ -136,32 +137,64 @@ Pawcut/
 ├─ 啟動喵捷鍵.bat     啟動器：編譯＋啟動
 ├─ 使用說明.txt       給一般使用者的快速說明
 ├─ src/
-│  ├─ Pawcut.cs       整個程式
-│  ├─ cat.png         貓咪圖層（眼睛挖空）
-│  ├─ paws.png        手掌圖層（畫在時鐘上面）
-│  └─ icon.ico
-└─ docs/              README 用的圖片
+│  ├─ Program.cs          程式進入點、版本號
+│  ├─ Cat/                桌面上的貓
+│  │  ├─ CatWindow.cs     視窗、拖曳、點擊、時鐘上的狀態
+│  │  ├─ Clock.cs         鐘面與三種樣式
+│  │  └─ Eye.cs           跟著滑鼠轉的眼睛
+│  ├─ Menu/               點貓咪後看到的東西
+│  │  ├─ CatMenu.cs       決定哪些是泡泡、組出「更多…」清單
+│  │  ├─ ArcMenu.cs       果凍泡泡動畫
+│  │  └─ MenuFile.cs      讀取 選單.txt、預設選單
+│  ├─ Actions/            選單上每一行要做的事
+│  │  ├─ Actions.cs       判斷這一行是哪一種功能
+│  │  ├─ Hotkey.cs        快捷鍵
+│  │  ├─ Launcher.cs      網址、程式、檔案
+│  │  ├─ Selection.cs     抓取選取的文字
+│  │  ├─ Speech.cs        朗讀（AivisSpeech / VOICEVOX）
+│  │  └─ ApiCall.cs       GET / POST 本機 API
+│  ├─ Capture/            長截圖與錄影
+│  │  ├─ CaptureSession.cs  完整流程：框選 → 處理 → 存檔 → 告訴你
+│  │  ├─ RegionPicker.cs  拖曳框選範圍
+│  │  ├─ CaptureFrame.cs  處理中的範圍框與狀態標籤
+│  │  ├─ ScreenGrab.cs    從螢幕複製像素
+│  │  ├─ ScrollShot.cs    自動捲動並收集畫面
+│  │  ├─ Stitcher.cs      把畫面拼成一張圖
+│  │  ├─ Recorder.cs      錄影的取樣節奏
+│  │  ├─ GifWriter.cs     GIF 編碼器
+│  │  └─ Mp4Writer.cs     透過 Media Foundation 寫 MP4
+│  ├─ Shared/             到處都會用到的小工具
+│  │  ├─ Ui.cs            共用顏色、DPI 縮放、訊息框、字型
+│  │  └─ LayeredWindow.cs、Native.cs、Settings.cs、Background.cs
+│  └─ assets/             cat.png（眼睛挖空）、paws.png（畫在時鐘上）、icon.ico
+└─ docs/                  README 用的圖片
 ```
 
 ### 手動編譯
 
 ```bat
-%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /codepage:65001 /out:Pawcut.exe /win32icon:src\icon.ico /resource:src\cat.png,cat.png /resource:src\paws.png,paws.png /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll src\Pawcut.cs
+%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /codepage:65001 /out:Pawcut.exe /win32icon:src\assets\icon.ico /resource:src\assets\cat.png,cat.png /resource:src\assets\paws.png,paws.png /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /recurse:src\*.cs
 ```
+
+在 `src/` 底下新增的 `.cs` 檔會自動一起編譯，不用改啟動器。
 
 ### 想改什麼，去哪裡改
 
-| 想改的 | `src/Pawcut.cs` 裡的位置 |
+| 想改的 | 位置 |
 | --- | --- |
-| 時鐘的位置與大小 | `new Clock(106, 222, 74)`（中心 x、中心 y、半徑） |
-| 時鐘樣式（顏色、指針或數字） | `ClockStyle.All` |
-| 泡泡數量 | `BubbleSlots` |
-| 預設選單 | `MenuFile.DefaultLines` |
-| 泡泡的顏色與彈跳手感 | `ArcMenu` 最上方，以及 `ArcMenu.Frame()` 裡的彈簧數值 |
-| 眼睛轉動範圍 | `Eye` 最上方 |
-| 預設朗讀引擎 | `Speech.DefaultEngine` |
-| 錄影的每秒張數與時間上限 | `Recorder.Run` |
-| 截圖與錄影的存檔位置 | `Captures.NewFile` |
+| 時鐘的位置與大小 | `Cat/CatWindow.cs` 的 `new Clock(106, 222, 74)`（中心 x、中心 y、半徑） |
+| 時鐘樣式（顏色、指針或數字） | `Cat/Clock.cs` 的 `ClockStyle.All` |
+| 共用顏色（藍框、紅、綠） | `Shared/Ui.cs` 最上方 |
+| 泡泡數量 | `Menu/CatMenu.cs` 的 `BubbleSlots` |
+| 預設選單 | `Menu/MenuFile.cs` 的 `MenuFile.DefaultLines` |
+| 泡泡的外觀與彈跳手感 | `Menu/ArcMenu.cs` 最上方，以及 `ArcMenu.Frame()` 裡的彈簧數值 |
+| 眼睛轉動範圍 | `Cat/Eye.cs` 最上方 |
+| 新增一種功能 | `Actions/Actions.cs` 的 `Actions.Run` 與 `Actions.Hint` |
+| 預設朗讀引擎 | `Actions/Speech.cs` 的 `Speech.DefaultEngine` |
+| 處理中的範圍框與標籤 | `Capture/CaptureFrame.cs` |
+| 處理中、完成後時鐘上的字，「已存檔」顯示多久 | `Capture/CaptureSession.cs` |
+| 錄影的每秒張數與時間上限 | `Capture/Recorder.cs` 最上方與 `Recorder.Run` |
+| 截圖與錄影的存檔位置 | `Capture/CaptureSession.cs` 的 `CaptureSession.Folder` |
 
 ## 移除
 
@@ -173,7 +206,7 @@ Pawcut/
 
 歡迎開 Issue 或送 Pull Request。為了讓任何人都能直接執行，請維持：
 
-- 只有一個原始碼檔，並且用 **C# 5** 語法撰寫，確保 Windows 內建的編譯器編得過
+- 原始碼都放在 `src/`，用 **C# 5** 語法撰寫，確保 Windows 內建的編譯器編得過；不用 namespace，一個檔案只做一件事
 - 不加任何外部套件或下載
 - 除了使用者自己寫在選單裡的網址，不連任何網路
 
@@ -181,4 +214,4 @@ Pawcut/
 
 程式碼以 [GNU Affero General Public License v3.0](LICENSE) 授權。
 
-A羅喵（ErrorMeow）的角色圖像（`src/cat.png`、`src/paws.png`、`src/icon.ico` 以及 `docs/` 裡的圖片）版權屬於原作者，**不在** AGPL 授權範圍內。你可以把它們原封不動地隨本專案及其分支一起散布；其他用途請先取得原作者同意。
+A羅喵（ErrorMeow）的角色圖像（`src/assets/cat.png`、`src/assets/paws.png`、`src/assets/icon.ico` 以及 `docs/` 裡的圖片）版權屬於原作者，**不在** AGPL 授權範圍內。你可以把它們原封不動地隨本專案及其分支一起散布；其他用途請先取得原作者同意。
